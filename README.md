@@ -240,8 +240,43 @@ Browser-Konsole und erzeugt `docs/preview.png` + `docs/preview-mobile.png`.
 
 ### Live-Test auf ProxSmartHome
 
-_Noch offen – wird nach dem Test mit Datum, Commit, CT-ID, IP, Exit-Codes, Reboot-, Update-,
-Backup-, UI-/PWA- und Offline-Ergebnis ergänzt._
+**Real auf Proxmox VE 9.1.1 getestet (2026-12-27, ProxSmartHome 10.120.1.11, Installer-Commit `8ad7395`):**
+
+- Install über den veröffentlichten One-Liner (`raw.githubusercontent.com/HatchetMan111/LectorServer/main/install/lector.sh`,
+  HTTP 200) mit `-- --non-interactive --rootfs 7` → **Exit 0**.
+  *(7 GB statt Default 12 GB, weil der Host auf `local` nur ~7,8 GB frei hatte und `local-lvm` unter der
+  Reserve-Schwelle lag; die App belegt ~4,1 GB Der Default bleibt 12 GB.)*
+- CT **127 `lector`** @ **10.120.1.194**, Web :3400, API :3457, `unprivileged: 1`, `onboot: 1`,
+  `features: nesting=1,keyctl=1`, Storage `local` (7 GB), 2 vCPU / 2048 MB RAM
+- `systemctl is-active lector` = `active`; Compose: `lector running healthy`;
+  `GET /health` = `{"ok":true,"mode":"selfhost"}`; Web-UI HTTP 200;
+  `/__env.js` liefert `API_URL=http://10.120.1.194:3457`
+- PWA-Dateien `/manifest.webmanifest`, `/sw.js`, Icons 192/512/maskable → HTTP 200
+- Anki-Token automatisch erzeugt (`anki:read`/`anki:write`, `chmod 600` in `/opt/lector/anki-token.txt`)
+- **Reboot-Test** (`pct reboot 127`): Service wieder `active`, Web HTTP 200, API-Health `ok:true`,
+  IP unverändert, `onboot: 1`
+- **Update-Test** (`--update` über denselben veröffentlichten One-Liner): **Exit 0**; `.env` vor/nach
+  byte-identisch (SHA-256), `data/` erhalten (1,8 MB), Anki-Token erhalten, Auto-Backup
+  `pre-update-*.tar.gz` in `/var/backups/lector/` erstellt, Service + Health + Web grün
+- **Status-Test** (`--status`): Exit 0; Service, Stack, Version, API-URL, Health, Web-UI,
+  Anki-Token und Daten werden korrekt angezeigt
+- **Backup-Test** (`--backup --backup-dir /root/lector-backups`): Exit 0;
+  `lector-backup-127-20261227-222033.tar.gz` (84 KB) auf dem Host, gültiges tar.gz
+  (`lector.db`, `lector.db-wal`, `books/`, `audio/`)
+- **UI-Check (Playwright, `harness/ui_check.py`):** **57 bestanden, 0 fehlgeschlagen, 8 Upstream-Hinweise** –
+  Mobile 320/360/375/390/414/430 px ohne horizontales Scrollen/Überläufer, Inputs ≥ 16 px;
+  Desktop/Tablet 768/1024/1280/1440/1920 px ohne Überläufer, `:focus-visible` sichtbar;
+  Browser-Konsole ohne JS-Fehler/404
+- **PWA / Service Worker / Offline (SSH-Tunnel `localhost:3400`):** Service Worker bereit;
+  Offline-Reload zeigt die App-Shell (keine leere Seite)
+- **Bekannte Upstream-Hinweise (bewusst nicht gepatcht, kein Blocker):** zwei Header-Controls
+  (Brand-Link „Lector“ 28 px, Sprachwechsler 24 px) sind kleiner als 40 px Touch-Ziel;
+  `viewport-fit=cover` und `<meta name="theme-color">` fehlen im HTML (Manifest `theme_color`
+  `#b45309` ist gesetzt). Alles andere Mobile/Desktop/PWA grün.
+- **Hinweis:** Live ohne `--ollama` getestet (kostenloser Standardmodus ohne KI). Der Ollama-Pfad
+  ist im Mock-Harness abgedeckt (Profil, Ressourcen, Modell-Pull, Fehlerfall), nicht live auf dem Host.
+- **Vorschaubilder:** `docs/preview.png` (1440×900, Reader mit italienischer Starter-Lektion) und
+  `docs/preview-mobile.png` (390×844) – echte Live-UI, keine personenbezogenen Daten.
 
 ## 📄 Lizenz
 
