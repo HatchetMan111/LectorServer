@@ -1,0 +1,18 @@
+[Unit]
+Description=Lector - language learning reader (Docker Compose)
+Wants=network-online.target
+After=network-online.target docker.service
+Requires=docker.service
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/lector
+ExecStartPre=/opt/lector/refresh-api-url.sh
+ExecStart=/usr/bin/docker compose --project-directory /opt/lector up --remove-orphans
+ExecStop=/usr/bin/docker compose --project-directory /opt/lector stop
+Restart=always
+RestartSec=15
+TimeoutStopSec=90
+
+[Install]
+WantedBy=multi-user.target
