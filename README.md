@@ -245,7 +245,7 @@ Browser-Konsole und erzeugt `docs/preview.png` + `docs/preview-mobile.png`.
 - Install über den veröffentlichten One-Liner (`raw.githubusercontent.com/HatchetMan111/LectorServer/main/install/lector.sh`,
   HTTP 200) mit `-- --non-interactive --rootfs 7` → **Exit 0**.
   *(7 GB statt Default 12 GB, weil der Host auf `local` nur ~7,8 GB frei hatte und `local-lvm` unter der
-  Reserve-Schwelle lag; die App belegt ~4,1 GB Der Default bleibt 12 GB.)*
+  Reserve-Schwelle lag; die App belegt ~4,1 GB. Der Default bleibt 12 GB.)*
 - CT **127 `lector`** @ **10.120.1.194**, Web :3400, API :3457, `unprivileged: 1`, `onboot: 1`,
   `features: nesting=1,keyctl=1`, Storage `local` (7 GB), 2 vCPU / 2048 MB RAM
 - `systemctl is-active lector` = `active`; Compose: `lector running healthy`;
