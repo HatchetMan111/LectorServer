@@ -95,7 +95,7 @@ INNER_PORT_PINNED="0"
 INNER_LANGS_PINNED="0"
 
 TMP_DIR=""
-LOG_FILE="/tmp/${APP_SLUG}-installer-$(date +%Y%m%d-%H%M%S).log"
+LOG_FILE=$(mktemp "/tmp/${APP_SLUG}-installer-$(date +%Y%m%d-%H%M%S)-XXXXXXXX.log")
 
 # ── Farben & Logging ───────────────────────────────────────────────────────
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
@@ -108,7 +108,6 @@ err()   { echo -e "${RED}✘${NC}  $1" >&2; }
 die()   { err "$1"; exit 1; }
 header(){ echo -e "\n${CYAN}${BOLD}━━━ $1 ━━━${NC}"; }
 
-mkdir -p "$(dirname "$LOG_FILE")" 2>/dev/null || true
 exec > >(tee "$LOG_FILE") 2>&1
 
 cleanup() {
