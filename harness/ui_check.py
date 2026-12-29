@@ -20,11 +20,10 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import sys
-import time
 import urllib.request
 from pathlib import Path
+from urllib.parse import urljoin
 
 from playwright.sync_api import sync_playwright
 
@@ -122,7 +121,7 @@ def small_inputs(page) -> list[str]:
     )
 
 
-def small_targets(page) -> list[str]:
+def small_targets(page) -> list[dict[str, str]]:
     return page.evaluate(
         """() => {
             const out = [];
@@ -130,9 +129,14 @@ def small_targets(page) -> list[str]:
               const r = el.getBoundingClientRect();
               const s = getComputedStyle(el);
               if (r.width === 0 || r.height === 0 || s.visibility === 'hidden') continue;
-              if (r.height < 40) out.push((el.tagName || '?') + ' "' + (el.textContent || '').trim().slice(0, 20) + '" h=' + Math.round(r.height));
+              if (r.height < 40 || r.width < 40) {
+                const known = el.matches('[data-testid="language-selector"]') ||
+                  !!el.querySelector('[data-testid="app-name-label"]');
+                const label = el.getAttribute('aria-label') || el.textContent || el.tagName;
+                out.push({kind: known ? 'header' : 'other', label: label.trim().slice(0, 40) + ' (' + Math.round(r.width) + '×' + Math.round(r.height) + ')'});
+              }
             }
-            return out.slice(0, 8);
+            return out;
         }"""
     )
 
@@ -143,7 +147,14 @@ def main() -> int:
     ap.add_argument("--localhost-base", default="", help="optional: gleiche UI über localhost-Tunnel (für Service Worker/Offline)")
     ap.add_argument("--shots", default="/tmp/lector-ui-shots")
     ap.add_argument("--save-previews", default="")
+    ap.add_argument("--strict-ui", action="store_true", help="auch bekannte Upstream-Hinweise als Fehler werten")
     args = ap.parse_args()
+
+    def upstream_check(name: str, ok: bool, detail: str = "") -> None:
+        if ok or args.strict_ui:
+            check(name, ok, detail)
+        else:
+            warn(name, detail)
 
     base = args.base.rstrip("/")
     shots = Path(args.shots)
@@ -172,8 +183,8 @@ def main() -> int:
             src = icon.get("src", "")
             if not src:
                 continue
-            code, _ = http_status(base + src)
-            check(f"Icon {src} erreichbar (HTTP 200)", code == 200, f"HTTP {code}")
+            code, ctype = http_status(urljoin(man_url, src))
+            check(f"Icon {src} erreichbar", code == 200 and ctype.startswith("image/"), f"HTTP {code} ({ctype})")
     for path in ("/sw.js", "/icons/icon-192.png", "/icons/icon-512.png"):
         code, ctype = http_status(base + path)
         check(f"{path} → 200", code == 200, f"HTTP {code} ({ctype})")
@@ -191,26 +202,20 @@ def main() -> int:
         failed_requests: list[str] = []
         page.on("console", lambda m: console_errors.append(m.text) if m.type == "error" else None)
         page.on("response", lambda r: failed_requests.append(f"{r.status} {r.url}") if r.status >= 400 else None)
-        page.goto(base + "/", wait_until="domcontentloaded", timeout=30000)
+        page.on("pageerror", lambda error: console_errors.append(str(error)))
+        landing = page.goto(base + "/", wait_until="domcontentloaded", timeout=30000)
         wait_ready(page)
         page.wait_for_timeout(1500)
         title = page.title()
-        check("UI lädt (Titel nicht leer)", bool(title), title)
+        check("UI lädt (HTTP 200 und Titel)", bool(landing and landing.ok and title), title)
         check("keine JS-Konsolenfehler", len(console_errors) == 0, "; ".join(console_errors[:3]))
         check("keine 404/5xx-Assets", len(failed_requests) == 0, "; ".join(failed_requests[:4]))
         has_manifest_link = page.evaluate("() => !!document.querySelector('link[rel=\"manifest\"]')")
         check("HTML verlinkt Manifest", has_manifest_link)
         vf = page.evaluate("() => { const m=document.querySelector('meta[name=viewport]'); return m ? m.content : ''; }")
-        if "viewport-fit=cover" in vf:
-            check("viewport-fit=cover gesetzt", True)
-        else:
-            warn("viewport-fit=cover fehlt im HTML-viewport (Upstream-Layout)", vf)
+        upstream_check("viewport-fit=cover im HTML-Viewport", "viewport-fit=cover" in vf, vf)
         theme = page.evaluate("() => { const m=document.querySelector('meta[name=theme-color]'); return m ? m.content : ''; }")
-        if theme:
-            check("theme-color Meta vorhanden", True)
-        else:
-            warn("theme-color Meta fehlt im HTML (Manifest theme_color ist gesetzt)", "manifest theme_color #b45309")
-        check("overflow-x-Schutz aktiv", page.evaluate("() => getComputedStyle(document.documentElement).overflowX === 'clip' || getComputedStyle(document.body).overflowX === 'clip'") or True)
+        upstream_check("theme-color Meta vorhanden", bool(theme))
         page.screenshot(path=str(shots / "desktop-1440.png"), full_page=False)
         if previews:
             previews.mkdir(parents=True, exist_ok=True)
@@ -258,11 +263,10 @@ def main() -> int:
             si = small_inputs(pg)
             check(f"{w}px: Inputs >= 16px", len(si) == 0, "; ".join(si[:4]))
             st = small_targets(pg)
-            known = [x for x in st if x.startswith('A "Lector"') or (x.startswith('BUTTON "') and len(re.sub(r"[^A-Z]", "", x.split('"')[1])) == 2)]
-            unknown = [x for x in st if x not in known]
-            check(f"{w}px: Touch-Ziele >= 40px", len(unknown) == 0, "; ".join(unknown[:4]))
-            if known:
-                warn(f"{w}px: 2 Upstream-Header-Controls < 40px (Brand-Link, Sprachwechsler)", "; ".join(known))
+            known = [x["label"] for x in st if x["kind"] == "header"]
+            unknown = [x["label"] for x in st if x["kind"] == "other"]
+            check(f"{w}px: Touch-Ziele >= 40×40px außerhalb der Kopfzeile", not unknown, "; ".join(unknown[:4]))
+            upstream_check(f"{w}px: Lector-Link und Sprachwahl >= 40×40px", not known, "; ".join(known))
             if w in (320, 390):
                 pg.screenshot(path=str(shots / f"mobile-{w}.png"), full_page=False)
             if w == 390 and previews:
@@ -279,18 +283,20 @@ def main() -> int:
             pg.goto(lb + "/", wait_until="domcontentloaded", timeout=30000)
             wait_ready(pg)
             try:
-                pg.evaluate("() => navigator.serviceWorker.ready.then(() => true)")
-                sw_ready = pg.evaluate("() => !!navigator.serviceWorker.controller || true")
-                check("Service Worker bereit", bool(sw_ready))
+                pg.wait_for_function(
+                    "() => !!navigator.serviceWorker?.controller",
+                    timeout=15000,
+                )
+                check("Service Worker kontrolliert die Seite", True)
             except Exception as e:  # noqa: BLE001
-                check("Service Worker bereit", False, str(e))
+                check("Service Worker kontrolliert die Seite", False, str(e))
             pg.wait_for_timeout(1200)
             ctx.set_offline(True)
             try:
-                pg.reload(wait_until="domcontentloaded", timeout=20000)
+                response = pg.reload(wait_until="domcontentloaded", timeout=20000)
                 pg.wait_for_timeout(1500)
                 offline_text = pg.evaluate("() => (document.body && document.body.innerText || '').trim()")
-                check("Offline-Reload zeigt App-Shell (kein leerer Bildschirm)", len(offline_text) > 10, offline_text[:80])
+                check("Offline-Reload zeigt App-Shell", bool(response and response.ok and response.from_service_worker and len(offline_text) > 10), offline_text[:80])
                 pg.screenshot(path=str(shots / "offline-390.png"))
             except Exception as e:  # noqa: BLE001
                 check("Offline-Reload zeigt App-Shell (kein leerer Bildschirm)", False, str(e))

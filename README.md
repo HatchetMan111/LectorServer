@@ -77,7 +77,7 @@ bash -c "$(wget --no-cache --no-cookies --header="Cache-Control: no-cache" -qLO 
 
 | Option | Bedeutung |
 |---|---|
-| `--id ID` | Container-ID (Default: nächste freie ab `pvesh nextid`) |
+| `--id ID` | Bei Installation standardmäßig die nächste freie ID. Für Wartungsbefehle muss der CT zur angegebenen ID auch den erwarteten Hostnamen haben. |
 | `--hostname NAME` | Container-Hostname (Default: `lector`) |
 | `--storage NAME` | Storage für rootfs (Default: automatisch, Thin-Pool mit Reserve) |
 | `--template-storage NAME` | Storage für Templates (Default: `local`) |
@@ -94,8 +94,8 @@ bash -c "$(wget --no-cache --no-cookies --header="Cache-Control: no-cache" -qLO 
 | `--langs LISTE` | Wörterbücher vorladen (Default: `it,en`; z. B. `de,it,en` oder `all`) |
 | `--ollama` | Lokale KI (Ollama) aktivieren – kostenlos, Modell wird gepullt |
 | `--ollama-model M` | Ollama-Modell (Default: `llama3.2:3b`) |
-| `--backup` | Backup von `data/` als tar.gz auf den Host kopieren (`--backup-dir PFAD`) |
-| `--force` | Vorhandenen Container mit gleichem Hostname löschen und neu anlegen |
+| `--backup` | Das eingebundene Datenverzeichnis sichern und das Archiv auf den Host kopieren (`--backup-dir PFAD`) |
+| `--force` | Vorhandenen Container nach den Vorprüfungen und einer Bestätigung ersetzen. Ohne Rückfrage zusätzlich `--yes` angeben. |
 | `--yes` / `-y` | Rückfragen überspringen |
 | `--non-interactive` | Keine Rückfragen, Defaults + Umgebungsvariablen verwenden |
 | `--update` | Lector im bestehenden Container aktualisieren (`.env`, Daten, Wörterbücher bleiben) |
@@ -119,7 +119,7 @@ direkt mitgedacht:
 | **FreeLingo** (KI-Tutor, A1–C2) | **`--ollama`** bringt eine kostenlose lokale KI mit (Übersetzungen seltener Wörter, Phrasen, Tutor/Chat, Journal-Korrektur). Wichtig für **Deutsch als Glossensprache**, weil Lectors On-Device-Wörterbücher derzeit nur englische Bedeutungen liefern. |
 | **Lute / LWT** (Reading-First, Wörterbücher) | Lector ist selbst Reading-First (Reader, Wortstatus, Cloze-SRS). Der Installer lädt mit `DICT_LANGS=it,en` die Wörterbücher für Italienisch und Englisch beim ersten Start vor. |
 | **LingKuma** (Lesen/Hören mobil) | Die Web-UI ist eine **PWA** (Manifest + Service Worker + Offline-Cache der App-Shell). Lector importiert EPUB/PDF/YouTube und ist am Handy per Browser nutzbar („Zum Home-Bildschirm“). |
-| **Backups / Datensicherheit** | `--backup` kopiert ein `tar.gz` von `data/` auf den Host; vor jedem `--update` wird automatisch nach `/var/backups/lector/` gesichert (die letzten 10 `--backup`- bzw. 5 Auto-Backups bleiben liegen). |
+| **Backups / Datensicherheit** | `--backup` sichert das eingebundene Lector-Datenverzeichnis mit kurzer Dienstunterbrechung und kopiert das Archiv auf den Host. `--update` sichert die Daten vor dem Neustart nach `/var/backups/lector/` (die letzten 10 manuellen bzw. 5 automatischen Backups bleiben im CT). |
 
 ## 📱 Anki / AnkiDroid einrichten (Lector Sync)
 
@@ -158,22 +158,30 @@ On-Device-Wörterbuch-Paket – dafür braucht Lector ein LLM. Kostenlos geht da
 
 ## 💾 Backup & Restore
 
-Alle Lernstände (SQLite-DB + importierte Bücher) liegen in `/opt/lector/data` im Container;
-Wörterbücher liegen im Named Volume `lector-dict` (re-downloadbar, nicht im Backup nötig).
+Das Backup umfasst SQLite-Datenbank und importierte Medien im eingebundenen Lector-Datenverzeichnis
+(standardmäßig `/opt/lector/data`, anpassbar über `DATA_PATH`). Der Installer hält den Dienst während
+des Packens an, damit SQLite und die zugehörigen Dateien einen gemeinsamen Stand haben. Für ein
+vollständiges CT-Backup mit `.env`, Token-Datei und Wörterbuch-Volume verwende `vzdump`.
 
 ```bash
-# Backup auf den Host (legt lector-backup-<CTID>-<Zeit>.tar.gz im aktuellen Verzeichnis ab)
+# Backup in das aktuelle Verzeichnis oder in ein eigenes Zielverzeichnis
 ... " --backup
 ... " --backup --backup-dir /root/lector-backups
 
-# Restore im Container (vorher Dienst stoppen)
+# Restore im Container mit Standard-Datenpfad
 pct exec <CTID> -- systemctl stop lector
-pct exec <CTID> -- tar -xzf /var/backups/lector/lector-<Zeit>.tar.gz -C /opt/lector/data
+pct exec <CTID> -- mv /opt/lector/data /opt/lector/data-before-restore
+pct exec <CTID> -- install -d -o 1001 -g 1001 /opt/lector/data
+pct exec <CTID> -- tar -xzf /var/backups/lector/<Archiv>.tar.gz -C /opt/lector/data
 pct exec <CTID> -- systemctl start lector
 ```
 
-`--update` erstellt vorher automatisch ein `pre-update-<Zeit>.tar.gz` in `/var/backups/lector/`
-(letzte 5 werden behalten). Zusätzlich empfiehlt sich für den ganzen Container `vzdump <CTID> --mode snapshot`.
+Bei geändertem `DATA_PATH` verwende diesen Pfad beim Restore. Liegt das Archiv nur auf dem Host,
+kopiere es vorher mit `pct push` in den CT. Prüfe danach, ob Bibliothek und Lernfortschritt sichtbar sind.
+
+`--update` lädt erst die Images und erstellt dann ein `pre-update-*.tar.gz` im CT. Scheitert der
+Download oder das Backup, bricht das Update ab und stellt die vorherige `.env` und Compose-Datei wieder her.
+Für ein Backup des ganzen Containers verwende `vzdump <CTID> --mode snapshot`.
 
 ## 🔐 Sicherheit & Grenzen
 
@@ -217,7 +225,7 @@ bzw. `pct exec <CTID> -- journalctl -u lector -e`. Installer-Log auf dem Host: `
 **Mock-PVE-Harness (ohne Proxmox-Host, gemockte pct/pvesm/pveam/qm/Docker/systemd-Umgebung):**
 
 ```bash
-bash harness/run.sh          # 212/212 Checks grün
+bash harness/run.sh
 ```
 
 Getestet u. a.: `--help`, Fehler bei ungültigen Optionen, `$0`-Fallback/`--`-Trenner, freie CT-ID
@@ -237,6 +245,16 @@ python3 harness/ui_check.py --base http://<CT-IP>:3400 --localhost-base http://l
 Prüft Mobile 320–430 px (kein horizontales Scrollen, Inputs ≥ 16 px, Touch-Ziele ≥ 40 px),
 Desktop/Tablet 768–1920 px, PWA-Manifest/Icons, Service Worker + Offline-Reload (localhost),
 Browser-Konsole und erzeugt `docs/preview.png` + `docs/preview-mobile.png`.
+
+### Mobile UI
+
+Der [Lector-Quellcode-Patch](patches/lector-mobile-ui.patch) vergrößert den Lector-Link und die
+Sprachauswahl auf mindestens 40 × 40 px. Er berücksichtigt die iPhone-Sicherheitsabstände und setzt
+die PWA-Metadaten `viewport-fit` und `theme-color`. Der Patch basiert auf [Lector `760acbc`](https://github.com/heuwels/lector/tree/760acbc9029a0e5d9dec2c31b5b3aae2993a110f)
+und wird im Lector-Quellcheckout mit `git apply /pfad/zu/lector-mobile-ui.patch` angewendet.
+Die Änderungen sind nach einem Build aus diesem Quellcode verfügbar. Der One-Liner lädt das
+veröffentlichte Lector-Image. Für einen Build mit Patch kann der UI-Check mit `--strict-ui` auch bei
+den bekannten Upstream-Hinweisen fehlschlagen.
 
 ### Live-Test auf ProxSmartHome
 

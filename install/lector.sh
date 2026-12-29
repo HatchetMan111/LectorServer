@@ -169,7 +169,13 @@ find_free_id() {
 }
 
 find_ct_id_by_hostname() {
-    pct list 2>/dev/null | LC_ALL=C awk -v h="$CT_HOSTNAME" 'NR > 1 && $NF == h {print $1; exit}'
+    local ids
+    ids=$(pct list | LC_ALL=C awk -v h="$CT_HOSTNAME" 'NR > 1 && $NF == h {print $1}') || return 1
+    if [[ "$ids" == *$'\n'* ]]; then
+        err "Mehrere Container heißen '${CT_HOSTNAME}'. Gib die gewünschte --id explizit an."
+        return 1
+    fi
+    printf '%s' "$ids"
 }
 
 get_ct_ip() {
@@ -191,13 +197,13 @@ host_arch() {
 }
 
 validate_ctid() {
-    local id="$1"
+    local id="$1" replace_id="${2:-}"
     [[ "$id" =~ ^[0-9]+$ ]] || { err "CTID muss numerisch sein."; return 1; }
-    (( id >= 100 && id <= 999999999 )) || {
+    (( ${#id} <= 9 && 10#$id >= 100 )) || {
         err "CTID muss zwischen 100 und 999999999 liegen."
         return 1
     }
-    if id_in_use "$id"; then
+    if [[ "$id" != "$replace_id" ]] && id_in_use "$id"; then
         err "ID $id ist bereits belegt (CT oder VM)."
         return 1
     fi
@@ -224,19 +230,19 @@ resolve_latest_tag() {
 # PVE 9.1 kennt bei `pct stop` kein --timeout (Parse-Fehler) → ohne Option stoppen.
 container_running() {
     local st
-    st=$(pct status "$CT_ID" 2>/dev/null) || return 1
+    st=$(pct status "${1:-$CT_ID}" 2>/dev/null) || return 1
     [[ "$st" == *running* ]]
 }
 stop_container() {
-    container_running || return 0
-    info "Stoppe Container ${CT_ID} …"
-    pct stop "$CT_ID" >/dev/null 2>&1 || true
-    local i
+    local id="${1:-$CT_ID}" i
+    container_running "$id" || return 0
+    info "Stoppe Container ${id} …"
+    pct stop "$id" >/dev/null 2>&1 || die "Container ${id} konnte nicht gestoppt werden."
     for ((i = 1; i <= 30; i++)); do
-        container_running || return 0
+        container_running "$id" || return 0
         sleep 1
     done
-    return 0
+    die "Container ${id} läuft nach dem Stoppen weiterhin."
 }
 
 # ── Interaktion ─────────────────────────────────────────────────────────────
@@ -528,10 +534,35 @@ ensure_ct_running() {
     die "Container $ct_id hat nach 60 s keine IP (Bridge/Netz prüfen: pct exec $ct_id -- ip a)"
 }
 
+# ── Datensicherung im Container ────────────────────────────────────────────
+lector_data_dir() {
+    docker inspect --format '{{range .Mounts}}{{if and (eq .Destination "/app/data") (eq .Type "bind")}}{{.Source}}{{end}}{{end}}' lector
+}
+
+write_data_backup() (
+    local data_dir="$1" backup_store="$2" prefix="$3" keep="$4"
+    local archive partial
+    [[ -n "$data_dir" && -d "$data_dir" ]] || return 1
+    mkdir -p -- "$backup_store" || return 1
+    partial=$(mktemp "$backup_store/.${prefix}-XXXXXXXX") || return 1
+    trap 'rm -f -- "$partial"' EXIT
+    archive="$backup_store/${prefix}-$(date +%Y%m%d-%H%M%S)-${partial##*-}.tar.gz"
+    tar -czf "$partial" -C "$data_dir" . || return 1
+    mv -T -- "$partial" "$archive" || return 1
+    trap - EXIT
+
+    find "$backup_store" -maxdepth 1 -type f -name "${prefix}-*.tar.gz" -printf '%T@ %p\0' |
+        sort -zrn | tail -z -n "+$((keep + 1))" | cut -z -d ' ' -f 2- |
+        xargs -0r rm -f -- >&2 || true
+    printf '%s\n' "$archive"
+)
+
 # ── In-Container-Setup-Script (idempotent) ─────────────────────────────────
 write_inner_script() {
-    cat > "$TMP_DIR/setup-inner.sh" <<'INNEREOF'
-#!/usr/bin/env bash
+    {
+        printf '#!/usr/bin/env bash\n'
+        declare -f lector_data_dir write_data_backup
+        cat <<'INNEREOF'
 # =============================================================================
 # Lector In-Container-Setup (idempotent – safe für Update & Re-Run)
 # Variablen via env: APP_DIR, LECTOR_VERSION_IN, WEB_PORT_IN, DICT_LANGS_IN,
@@ -627,6 +658,33 @@ ok "Docker bereit: $(docker --version 2>/dev/null | head -n1 || echo unbekannt)"
 
 mkdir -p "$APP_DIR" "$APP_DIR/data"
 cd "$APP_DIR"
+exec 9>"$APP_DIR/.maintenance.lock"
+flock -n 9 || die "Lector wird bereits gewartet (Update oder Backup)."
+
+previous_config=$(mktemp -d)
+for file in .env docker-compose.yml; do
+    if [[ -f "$file" ]]; then cp -a -- "$file" "$previous_config/"; fi
+done
+restore_config=1
+restart_previous=0
+cleanup_update() {
+    local status=$? file
+    if [[ "$restore_config" == 1 ]]; then
+        for file in .env docker-compose.yml; do
+            if [[ -f "$previous_config/$file" ]]; then
+                mv -f -- "$previous_config/$file" "$APP_DIR/$file" || warn "Konnte $file nicht wiederherstellen."
+            else
+                rm -f -- "$APP_DIR/$file" || true
+            fi
+        done
+        if [[ "$restart_previous" == 1 ]]; then
+            systemctl start lector || warn "Vorheriger Lector-Dienst konnte nicht gestartet werden."
+        fi
+    fi
+    rm -rf -- "$previous_config"
+    return "$status"
+}
+trap cleanup_update EXIT
 
 echo ">>> Compose-Datei schreiben (Lector-Web ${WEB_PORT_IN}, API ${API_PORT}) ..."
 cat > "$APP_DIR/docker-compose.yml.new" <<'COMPOSEEOF'
@@ -874,7 +932,8 @@ dotenv_get() {
     return 0
 }
 dotenv_set() {
-    local key=$1 value=$2 tmp=".env.tmp.$$" line updated=false
+    local key=$1 value=$2 tmp line updated=false
+    tmp=$(mktemp .env.tmp.XXXXXXXX)
     if [[ -f .env ]]; then
         while IFS= read -r line || [[ -n "$line" ]]; do
             case "$line" in
@@ -983,9 +1042,6 @@ TimeoutStopSec=90
 [Install]
 WantedBy=multi-user.target
 UNITEOF
-systemctl daemon-reload
-systemctl enable lector >/dev/null 2>&1 || true
-
 echo ">>> Datenverzeichnis vorbereiten (UID 1001, wie im Lector-Image) ..."
 mkdir -p "$APP_DIR/data"
 if chown -R 1001:1001 "$APP_DIR/data" 2>/dev/null; then
@@ -997,27 +1053,7 @@ fi
 echo ">>> Compose-Konfiguration validieren ..."
 docker compose --project-directory "$APP_DIR" config -q || die "docker compose config meldet Fehler (Compose-Datei/.env prüfen).\n  Debug: cd $APP_DIR && docker compose config"
 
-if [[ "$FRESH" != "1" ]] && [[ -d "$APP_DIR/data" ]] && [[ -n "$(ls -A "$APP_DIR/data" 2>/dev/null || true)" ]]; then
-    echo ">>> Auto-Backup der Daten vor dem Update ..."
-    if mkdir -p "$BACKUP_STORE_IN" 2>/dev/null; then
-        bk_ts="$(date +%Y%m%d-%H%M%S)"
-        bk_file="$BACKUP_STORE_IN/pre-update-${bk_ts}.tar.gz"
-        if tar -czf "$bk_file" -C "$APP_DIR/data" . 2>/dev/null; then
-            echo "    Auto-Backup: $bk_file"
-            old_backups="$(ls -1t "$BACKUP_STORE_IN"/pre-update-*.tar.gz 2>/dev/null | tail -n +6 || true)"
-            while IFS= read -r old; do
-                [[ -n "$old" ]] && rm -f "$old"
-            done <<< "$old_backups"
-        else
-            warn "Auto-Backup fehlgeschlagen – fahre fort"
-        fi
-    else
-        warn "Backup-Verzeichnis $BACKUP_STORE_IN nicht anlegbar – überspringe Auto-Backup"
-    fi
-fi
-
-echo ">>> Service stoppen (falls laufend), Images ziehen ..."
-systemctl stop lector >/dev/null 2>&1 || true
+echo ">>> Images ziehen ..."
 pull_ok=0
 for attempt in 1 2 3; do
     if docker compose --project-directory "$APP_DIR" pull; then
@@ -1032,8 +1068,30 @@ if [[ "$pull_ok" -ne 1 ]]; then
 fi
 ok "Images gepullt"
 
+if systemctl is-active --quiet lector; then
+    restart_previous=1
+    systemctl stop lector
+fi
+if [[ "$FRESH" != "1" ]]; then
+    echo ">>> Auto-Backup der Daten vor dem Update ..."
+    [[ "$(docker inspect --format '{{.State.Running}}' lector 2>/dev/null || true)" != true ]] ||
+        die "Lector schreibt noch in das Datenverzeichnis. Stoppe den Docker-Container vor dem Update."
+    data_dir=$(lector_data_dir 2>/dev/null || true)
+    if [[ -z "$data_dir" ]] && ! docker inspect lector >/dev/null 2>&1; then
+        # A setup retry may have data but no Docker container yet.
+        data_dir=$(dotenv_get DATA_PATH)
+        if [[ "$data_dir" == ./* ]]; then data_dir="$APP_DIR/${data_dir#./}"; fi
+    fi
+    bk_file=$(write_data_backup "$data_dir" "$BACKUP_STORE_IN" pre-update 5) ||
+        die "Auto-Backup fehlgeschlagen. Das Update wurde abgebrochen."
+    echo "    Auto-Backup: $bk_file"
+fi
+
 echo ">>> Stack über systemd starten (lector.service) ..."
+systemctl daemon-reload
+systemctl enable lector
 systemctl start lector
+restore_config=0
 
 echo ">>> Warte auf Healthcheck (API http://127.0.0.1:${API_PORT}/health) ..."
 HEALTH_OK=""
@@ -1130,6 +1188,7 @@ echo ">>> Aufräumen ..."
 rm -f /tmp/get-docker.sh
 echo ">>> Setup abgeschlossen."
 INNEREOF
+    } > "$TMP_DIR/setup-inner.sh"
 }
 
 run_inner_setup() {
@@ -1359,15 +1418,18 @@ do_install() {
         die "pct nicht gefunden – das Script muss auf einem Proxmox-VE-Host laufen."
     fi
 
-    local existing=""
-    existing=$(find_ct_id_by_hostname || true)
+    local existing="" replace_id=""
+    if $FORCE_RECREATE && [[ -n "$CT_ID" ]] && id_in_use "$CT_ID"; then
+        resolve_existing_ctid
+        existing="$CT_ID"
+    else
+        existing=$(find_ct_id_by_hostname) || die "Container für '${CT_HOSTNAME}' nicht eindeutig ermittelt."
+    fi
     if [[ -n "$existing" ]]; then
         if $FORCE_RECREATE; then
-            warn "Container $existing ($CT_HOSTNAME) existiert – --force: lösche und lege neu an."
-            CT_ID="$existing"
-            stop_container
-            pct destroy "$existing" --purge
-            CT_ID=""
+            [[ -z "$CT_ID" || "$CT_ID" == "$existing" ]] ||
+                die "Container '$CT_HOSTNAME' hat ID $existing. Prüfe --id vor dem Ersetzen."
+            replace_id="$existing"
         else
             die "Container $existing mit Hostname '$CT_HOSTNAME' existiert bereits.\n  Update:  ${ONE_LINER} --update\n  Neu aufsetzen:  ${ONE_LINER} --force"
         fi
@@ -1377,7 +1439,7 @@ do_install() {
         CT_ID=$(find_free_id)
         info "Nächste freie CT-ID: $CT_ID"
     fi
-    if ! validate_ctid "$CT_ID"; then
+    if ! validate_ctid "$CT_ID" "$replace_id"; then
         exit 1
     fi
 
@@ -1387,7 +1449,7 @@ do_install() {
     if ! $NON_INTERACTIVE; then
         local input=""
         ask "Container-ID" "$CT_ID" input
-        while ! validate_ctid "$input"; do
+        while ! validate_ctid "$input" "$replace_id"; do
             ask "Container-ID" "$CT_ID" input
         done
         CT_ID="$input"
@@ -1418,7 +1480,10 @@ do_install() {
         if [[ "$CT_IP" != "dhcp" ]]; then
             ask "Gateway" "$CT_GATEWAY" CT_GATEWAY
         fi
-        ask "Root-Passwort für den Container (leer = generieren)" "$CT_PASSWORD" CT_PASSWORD
+        local password_input=""
+        read -rs -p "Root-Passwort für den Container (leer = Vorgabe oder generieren): " password_input
+        printf '\n'
+        CT_PASSWORD="${password_input:-$CT_PASSWORD}"
     fi
 
     if ! [[ "$CT_CORES" =~ ^[0-9]+$ ]] || (( CT_CORES < 1 || CT_CORES > 128 )); then
@@ -1453,6 +1518,15 @@ do_install() {
 
     select_storage
     select_template
+    if [[ -n "$replace_id" ]]; then
+        if ! $ASSUME_YES; then
+            warn "Container $replace_id ($CT_HOSTNAME) wird mitsamt seinen Daten gelöscht."
+            ask_yes_no "Container $replace_id wirklich ersetzen?" n || die "Abgebrochen. Für --force ohne Rückfrage zusätzlich --yes angeben."
+        fi
+        validate_ctid "$CT_ID" "$replace_id" || exit 1
+        stop_container "$replace_id"
+        pct destroy "$replace_id" --purge
+    fi
     validate_ctid "$CT_ID" || exit 1
     create_container
     wait_for_ct_network "$CT_ID"
@@ -1464,11 +1538,17 @@ do_install() {
 
 # ── Update ─────────────────────────────────────────────────────────────────
 resolve_existing_ctid() {
-    if [[ -n "$CT_ID" ]] && pct status "$CT_ID" &>/dev/null; then
+    if [[ -n "$CT_ID" ]]; then
+        pct status "$CT_ID" &>/dev/null || die "Container ${CT_ID} wurde nicht gefunden. Prüfe --id."
+        local config
+        config=$(pct config "$CT_ID") || die "Konfiguration von Container ${CT_ID} konnte nicht gelesen werden."
+        if ! awk -v hostname="$CT_HOSTNAME" '$1 == "hostname:" && $2 == hostname {found=1} END {exit !found}' <<< "$config"; then
+            die "Container ${CT_ID} hat nicht den erwarteten Hostnamen '${CT_HOSTNAME}'. Prüfe --id und --hostname."
+        fi
         return 0
     fi
     local id=""
-    id=$(find_ct_id_by_hostname || true)
+    id=$(find_ct_id_by_hostname) || die "Container für '${CT_HOSTNAME}' nicht eindeutig ermittelt."
     if [[ -n "$id" ]]; then
         CT_ID="$id"
         info "Container ${CT_ID} (${CT_HOSTNAME}) automatisch gefunden"
@@ -1549,30 +1629,45 @@ do_backup() {
     fi
     ensure_ct_running "$CT_ID"
 
-    local ts="" local_dir="" out="" remote=""
-    ts=$(date +%Y%m%d-%H%M%S)
-    remote="$BACKUP_STORE/lector-${ts}.tar.gz"
-
-    pct exec "$CT_ID" -- mkdir -p "$BACKUP_STORE" || die "Backup-Verzeichnis $BACKUP_STORE im CT nicht anlegbar."
-    if ! pct exec "$CT_ID" -- tar -czf "$remote" -C "$APP_DIR/data" .; then
-        die "Backup im Container fehlgeschlagen (tar).\n  Debug: pct exec $CT_ID -- ls -la $APP_DIR/data"
-    fi
-
+    local local_dir out remote temp_dir backup_script
     local_dir="${BACKUP_DIR:-$PWD}"
     mkdir -p "$local_dir" || die "Backup-Zielverzeichnis '$local_dir' nicht anlegbar."
-    out="$local_dir/lector-backup-${CT_ID}-${ts}.tar.gz"
-    if ! pct pull "$CT_ID" "$remote" "$out"; then
-        die "Kopieren des Backups auf den Host fehlgeschlagen (pct pull).\n  Im CT liegt es unter: $remote"
+    backup_script=$(declare -f lector_data_dir write_data_backup)
+    # shellcheck disable=SC2016
+    if ! remote=$(pct exec "$CT_ID" -- bash -c "$backup_script"'
+        set -euo pipefail
+        cd "$1"
+        exec 9>.maintenance.lock
+        flock -n 9 || { echo "Lector wird bereits gewartet." >&2; exit 1; }
+        data_dir=$(lector_data_dir)
+        if systemctl is-active --quiet lector; then
+            trap '\''status=$?; systemctl start lector >&2 || exit 1; exit "$status"'\'' EXIT
+            systemctl stop lector
+        fi
+        if [[ "$(docker inspect --format "{{.State.Running}}" lector)" != false ]]; then
+            echo "Lector schreibt noch in das Datenverzeichnis." >&2
+            exit 1
+        fi
+        write_data_backup "$data_dir" "$2" lector 10
+    ' bash "$APP_DIR" "$BACKUP_STORE"); then
+        die "Backup im Container fehlgeschlagen. Prüfe Docker-Mount, Speicherplatz und Lector-Dienst."
     fi
 
-    # Alte Backups im CT aufräumen (die letzten 10 behalten)
-    pct exec "$CT_ID" -- bash -c 'ls -1t /var/backups/lector/lector-*.tar.gz 2>/dev/null | tail -n +11 | while IFS= read -r f; do rm -f "$f"; done' >/dev/null 2>&1 || true
+    out="$local_dir/lector-backup-${CT_ID}-${remote##*/lector-}"
+    temp_dir=$(mktemp -d "$local_dir/.lector-backup-XXXXXXXX")
+    if ! pct pull "$CT_ID" "$remote" "$temp_dir/archive.tar.gz"; then
+        rm -rf -- "$temp_dir"
+        die "Kopieren des Backups auf den Host fehlgeschlagen (pct pull).\n  Im CT liegt es unter: $remote"
+    fi
+    chmod 600 "$temp_dir/archive.tar.gz"
+    mv -T -- "$temp_dir/archive.tar.gz" "$out"
+    rmdir -- "$temp_dir"
 
     local size=""
     size=$(du -h "$out" 2>/dev/null | awk '{print $1}' || true)
     ok "Backup erstellt: ${out}${size:+ (${size})}"
     info "Im Container: ${remote} (die letzten 10 Backups werden behalten)"
-    info "Restore: pct exec ${CT_ID} -- tar -xzf ${remote} -C ${APP_DIR}/data   (vorher Dienst stoppen)"
+    info "Restore: Archiv bei gestopptem Dienst in ein leeres Lector-Datenverzeichnis entpacken (siehe README)."
 }
 
 # ── Uninstall ──────────────────────────────────────────────────────────────
@@ -1594,6 +1689,7 @@ do_uninstall() {
     warn "Container $CT_ID ($CT_HOSTNAME) wird GESTOPPT und GELÖSCHT."
     warn "ALLE Daten gehen verloren: Lernfortschritt, Bibliothek, Wörterbücher, Backups im CT."
     if ! $ASSUME_YES; then
+        if $NON_INTERACTIVE; then die "Für --uninstall ohne Rückfrage zusätzlich --yes angeben."; fi
         local answer=""
         if ! read -r -t 60 -p "Wirklich löschen? (ja/NEIN): " answer; then
             die "Keine Bestätigung erhalten (nicht-interaktiv?) – nichts gelöscht.\n  Erzwingen:  ${ONE_LINER} --uninstall --yes"
@@ -1703,6 +1799,11 @@ parse_args() {
     while (( i < ${#args[@]} )); do
         arg="${args[$i]}"
         case "$arg" in
+            --id|--hostname|--storage|--template-storage|--rootfs|--disk|--cores|--memory|--ram|--swap|--bridge|--ip|--gateway|--password|--sshkey|--port|--version|--langs|--ollama-model|--backup-dir)
+                [[ -n "${args[i+1]:-}" && "${args[i+1]}" != --* ]] || die "Für $arg fehlt ein Wert."
+                ;;
+        esac
+        case "$arg" in
             ""|"--"|"\""|"'")  i=$((i + 1)) ;;
             --id)              CT_ID="${args[$((i+1))]:-}"; i=$((i+2)) ;;
             --hostname)        CT_HOSTNAME="${args[$((i+1))]:-}"; i=$((i+2)) ;;
@@ -1735,6 +1836,17 @@ parse_args() {
             *) die "Unbekannte Option: ${arg}  (--help zeigt alle Optionen)" ;;
         esac
     done
+    local mode_count=0 mode
+    for mode in "$UPDATE" "$UNINSTALL" "$STATUS_CHECK" "$BACKUP" "$FORCE_RECREATE"; do
+        if [[ "$mode" == true ]]; then (( mode_count += 1 )); fi
+    done
+    (( mode_count <= 1 )) || die "Bitte nur einen Betriebsmodus angeben."
+    if [[ -n "$CT_ID" ]]; then
+        if ! [[ "$CT_ID" =~ ^[0-9]{3,9}$ ]] || (( 10#$CT_ID < 100 )); then
+            die "Ungültige CT-ID: '$CT_ID' (100–999999999 erwartet)"
+        fi
+        CT_ID=$((10#$CT_ID))
+    fi
 
     # führendes v bei gepinnter Version entfernen (Image-Tag ohne v)
     if [[ "$LECTOR_VERSION" =~ ^v[0-9] ]]; then
@@ -1783,8 +1895,8 @@ Optionen (hinter dem schließenden Anführungszeichen anhängen, z. B. ... " --i
   --langs LISTE      Wörterbücher vorladen (Default: it,en; z. B. de,it,en oder all)
   --ollama           Lokale KI (Ollama) aktivieren – kostenlos, Modell wird gepullt
   --ollama-model M   Ollama-Modell (Default: llama3.2:3b)
-  --backup           Backup von data/ als tar.gz auf den Host kopieren (+ --backup-dir PFAD)
-  --force            Vorhandenen Container mit gleichem Hostname löschen und neu anlegen
+  --backup           Eingebundene Lector-Daten als tar.gz sichern (+ --backup-dir PFAD)
+  --force            Vorhandenen Container nach Bestätigung löschen und neu anlegen
   --yes / -y         Rückfragen überspringen
   --non-interactive  Keine Rückfragen, Defaults + Umgebungsvariablen verwenden
   --update           Lector im bestehenden Container aktualisieren (.env/Daten bleiben)

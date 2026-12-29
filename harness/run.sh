@@ -45,7 +45,7 @@ assert_no_out() {
     else pass "Ausgabe enthält nicht: $1"; fi
 }
 assert_file() {
-    if [[ -f "$1" ]]; then pass "Datei: ${1#$MK}"; else fail "Datei fehlt: ${1#$MK}"; fi
+    if [[ -f "$1" ]]; then pass "Datei: ${1#"$MK"}"; else fail "Datei fehlt: ${1#"$MK"}"; fi
 }
 assert_fcontains() {
     if [[ -f "$1" ]] && /bin/grep -qF -- "$2" "$1"; then pass "$(basename "$1") enthält: $2"
@@ -99,7 +99,7 @@ ln -sf "$MK/mock-sleep" "$HOSTBIN/sleep"
 
 link_real "$INNERBIN" bash sh env awk sed grep cut head tail tr od seq cat mv cp rm \
     mkdir chmod dirname basename sort uniq printf ls touch readlink stat uname \
-    tee openssl wc ln base64 find chown test cmp tar gzip timeout date
+    tee openssl wc ln base64 find chown test cmp tar gzip timeout date mktemp flock xargs
 ln -sf "$MK/mock-aptget"    "$INNERBIN/apt-get"
 ln -sf "$MK/mock-systemctl" "$INNERBIN/systemctl"
 ln -sf "$MK/mock-ip"        "$INNERBIN/ip"
@@ -212,6 +212,8 @@ case "$cmd" in
         exit 0 ;;
     pull)
         remote="$1"; localf="$2"
+        remote="${remote#"$MK"}"
+        [[ ! -f "$HS/pct_pull_fail" ]] || exit 1
         [[ -f "$MK$remote" ]] || { echo "mock: $remote nicht gefunden" >&2; exit 2; }
         /bin/cp -a "$MK$remote" "$localf"
         exit 0 ;;
@@ -430,6 +432,13 @@ case "$sub" in
     --version|-v) echo "Docker version 27.5.1, build mock"; exit 0 ;;
     info) exit 0 ;;
     inspect)
+        case "$*" in
+            *'.State.Running'*) [[ -f "$HS/stack_up" ]] && echo true || echo false; exit 0 ;;
+            *'.Mounts'*)
+                path=$(/bin/sed -n 's/^DATA_PATH=//p' "$MK/opt/lector/.env")
+                if [[ "$path" == /* ]]; then printf '%s\n' "$path"; else printf '%s\n' "$MK/opt/lector/${path#./}"; fi
+                exit 0 ;;
+        esac
         ver=$(/bin/sed -n 's/^LECTOR_VERSION=//p' "$MK/opt/lector/.env" 2>/dev/null | tail -n1 || true)
         echo "registry.lector.dev/lector:${ver:-latest}"; exit 0 ;;
     compose)
@@ -555,7 +564,7 @@ chmod +x "$MK"/mock-* "$HOSTBIN"/* "$INNERBIN"/* 2>/dev/null
 
 # ── Runner ─────────────────────────────────────────────────────────────────
 reset_state() {
-    rm -rf "$HS" "$MK/etc" "$MK/opt" "$MK/root" "$MK/var/log" "$MK/var/backups" "$MK/tmp"
+    rm -rf "$HS" "${MK:?}/etc" "$MK/opt" "$MK/root" "$MK/var/log" "$MK/var/backups" "$MK/tmp"
     mkdir -p "$HS" "$HS/templates" "$MK/etc/systemd/system" "$MK/etc/dhcp" \
         "$MK/opt" "$MK/root" "$MK/var/log" "$MK/var/backups" "$MK/tmp"
     echo "$CT_IP" > "$HS/ct_ip"
@@ -604,6 +613,7 @@ TEMPLATE=local:vztmpl/debian-13-standard_13.6-1_amd64.tar.zst
 ARGS=--hostname lector --cores 2 --memory 2048 --swap 2048 --rootfs local-lvm:12 --net0 name=eth0,bridge=vmbr0,ip=dhcp,firewall=0 --unprivileged 1 --features nesting=1,keyctl=1 --onboot 1 --start 1
 CREATE
     mkdir -p "$MK/opt/lector/data" "$MK/etc/systemd/system" "$MK/var/log" "$MK/var/backups/lector"
+    cp "$SCRIPT_DIR/deploy/lector.service" "$MK/etc/systemd/system/lector.service"
     seed_inner_tools
     touch "$HS/stack_up" "$HS/lector_active" "$HS/template_downloaded"
     touch "$HS/templates/debian-13-standard_13.6-1_amd64.tar.zst"
@@ -696,9 +706,50 @@ assert_out "--update"
 
 t "Install --force: bestehender CT wird gelöscht und neu angelegt"
 seed_ct
-ec=$(run_installer --force); assert_exit 0 "$ec"
+ec=$(run_installer --force --yes); assert_exit 0 "$ec"
 assert_calls 1 "pct destroy 200 --purge"
 assert_fcontains "$HS/ct_125.create" "hostname lector"
+
+t "Install --force ohne Bestätigung erhält bestehenden CT"
+seed_ct
+ec=$(run_installer --force); assert_exit 1 "$ec"
+assert_out "zusätzlich --yes"
+assert_file "$HS/ct_200.status"
+
+t "Install --force mit ungültiger Konfiguration erhält bestehenden CT"
+seed_ct
+ec=$(run_installer --force --yes --disk 2); assert_exit 1 "$ec"
+assert_file "$HS/ct_200.status"
+
+t "Wartungsmodus mit falscher ID fällt nicht auf Standard-CT zurück"
+seed_ct
+ec=$(run_installer --uninstall --yes --id 201); assert_exit 1 "$ec"
+assert_out "Container 201 wurde nicht gefunden"
+assert_file "$HS/ct_200.status"
+
+t "Wartungsmodus mit fremdem Hostnamen verweigert das Löschen"
+seed_ct
+echo "201 running anderes-projekt" >> "$HS/ct_list"
+echo "running" > "$HS/ct_201.status"
+echo "anderes-projekt" > "$HS/ct_201.hostname"
+ec=$(run_installer --uninstall --yes --id 201); assert_exit 1 "$ec"
+assert_out "erwarteten Hostnamen"
+assert_file "$HS/ct_201.status"
+
+t "Mehrdeutige Hostnamen erfordern eine explizite CT-ID"
+seed_ct
+echo "201 running lector" >> "$HS/ct_list"
+echo "running" > "$HS/ct_201.status"
+ec=$(run_installer --uninstall --yes); assert_exit 1 "$ec"
+assert_out "Mehrere Container"
+assert_file "$HS/ct_200.status"
+assert_file "$HS/ct_201.status"
+
+t "Wartungsmodus mit widersprüchlichen Optionen bricht ab"
+seed_ct
+ec=$(run_installer --status --uninstall --yes); assert_exit 1 "$ec"
+assert_out "nur einen Betriebsmodus"
+assert_file "$HS/ct_200.status"
 
 # ════════════════ B. Install End-to-End ════════════════
 t "Install End-to-End (nacktes Debian: curl+docker bootstrappen)"
@@ -734,8 +785,10 @@ assert_calls 1 "systemctl start lector"
 
 t "Compose-Datei: Image, Ports, Volumes, Healthcheck"
 assert_fcontains "$COMPOSE_PATH" "image: registry.lector.dev/lector:\${LECTOR_VERSION:-latest}"
+# shellcheck disable=SC2016
 assert_fcontains "$COMPOSE_PATH" '${WEB_PORT:-3400}:3000'
 assert_fcontains "$COMPOSE_PATH" '"3457:3457"'
+# shellcheck disable=SC2016
 assert_fcontains "$COMPOSE_PATH" '${DATA_PATH:-./data}:/app/data'
 assert_fcontains "$COMPOSE_PATH" "lector-dict:/app/dict"
 assert_fcontains "$COMPOSE_PATH" "profiles: [\"ollama\"]"
@@ -943,7 +996,7 @@ assert_docker 1 "compose --project-directory $MK/opt/lector pull"
 assert_out "Update abgeschlossen"
 
 t "--update: Auto-Backup vor Update wird erstellt"
-bk=$(ls -1 "$MK/var/backups/lector"/pre-update-*.tar.gz 2>/dev/null | head -n1 || true)
+bk=$(find "$MK/var/backups/lector" -maxdepth 1 -name 'pre-update-*.tar.gz' -print -quit)
 if [[ -n "$bk" ]]; then pass "Auto-Backup vorhanden: $(basename "$bk")"; else fail "Auto-Backup fehlt in $MK/var/backups/lector"; fi
 if [[ -n "$bk" ]] && /bin/tar -tzf "$bk" >/dev/null 2>&1; then pass "Auto-Backup ist gültiges tar.gz"; else fail "Auto-Backup nicht lesbar"; fi
 
@@ -951,7 +1004,7 @@ t "--update auf gestopptem CT → startet ihn selbst"
 seed_ct
 echo "stopped" > "$HS/ct_200.status"
 /bin/sed -i 's|^200 .*|200 stopped lector|' "$HS/ct_list"
-rm -f "$HS/lector_active"
+rm -f "$HS/lector_active" "$HS/stack_up"
 ec=$(run_installer --update); assert_exit 0 "$ec"
 assert_out "Container 200 läuft nicht"
 assert_out "Update abgeschlossen"
@@ -961,6 +1014,28 @@ seed_ct
 ec=$(run_installer --update --port 4600); assert_exit 0 "$ec"
 assert_fcontains "$ENV_PATH" "WEB_PORT=4600"
 assert_out "http://$CT_IP:4600"
+
+t "--update: fehlgeschlagener Download erhält Dienst und Konfiguration"
+seed_ct
+cp "$ENV_PATH" "$CUR_DIR/original.env"
+cp "$COMPOSE_PATH" "$CUR_DIR/original.yml"
+touch "$HS/pull_fail"
+ec=$(run_installer --update --port 4600); assert_exit 1 "$ec"
+assert_file "$HS/lector_active"
+if cmp -s "$ENV_PATH" "$CUR_DIR/original.env" && cmp -s "$COMPOSE_PATH" "$CUR_DIR/original.yml"; then
+    pass "Vorherige Konfiguration wiederhergestellt"
+else
+    fail "Fehlerhafter Download hat die Konfiguration geändert"
+fi
+
+t "--update: fehlgeschlagenes Auto-Backup startet den Dienst wieder"
+seed_ct
+rm -d "$MK/var/backups/lector"
+touch "$MK/var/backups/lector"
+ec=$(run_installer --update --port 4600); assert_exit 1 "$ec"
+assert_out "Auto-Backup fehlgeschlagen"
+assert_file "$HS/lector_active"
+assert_fcontains "$ENV_PATH" "WEB_PORT=3400"
 
 t "--update --version 3.22.0 setzt Image-Pin"
 seed_ct
@@ -995,10 +1070,32 @@ assert_out "Kein Container mit Hostname 'lector' gefunden"
 t "--backup: tar.gz auf dem Host"
 seed_ct
 ec=$(run_installer --backup --backup-dir "$CUR_DIR/bk"); assert_exit 0 "$ec"
-outf=$(ls -1 "$CUR_DIR/bk"/lector-backup-200-*.tar.gz 2>/dev/null | head -n1 || true)
+outf=$(find "$CUR_DIR/bk" -maxdepth 1 -name 'lector-backup-200-*.tar.gz' -print -quit)
 if [[ -n "$outf" ]]; then pass "Backup-Datei auf Host: $(basename "$outf")"; else fail "Backup-Datei fehlt in $CUR_DIR/bk"; fi
 if [[ -n "$outf" ]] && /bin/tar -tzf "$outf" >/dev/null 2>&1; then pass "Host-Backup ist gültiges tar.gz"; else fail "Host-Backup nicht lesbar"; fi
 assert_out "Backup erstellt"
+
+t "--backup: benutzerdefinierter Datenspeicher und Dienstneustart"
+seed_ct
+mkdir -p "$MK/opt/lector/custom"
+mv "$MK/opt/lector/data/lector.db" "$MK/opt/lector/custom/lector.db"
+sed -i 's|^DATA_PATH=.*|DATA_PATH=./custom|' "$ENV_PATH"
+ec=$(run_installer --backup --backup-dir "$CUR_DIR/bk"); assert_exit 0 "$ec"
+outf=$(find "$CUR_DIR/bk" -maxdepth 1 -name 'lector-backup-200-*.tar.gz' -print -quit)
+if [[ -n "$outf" ]] && [[ $(/bin/tar -xOzf "$outf" ./lector.db) == seed-data ]]; then
+    pass "Archiv enthält Daten aus dem eingebundenen Verzeichnis"
+else
+    fail "Archiv enthält nicht die eingebundene Datenbank"
+fi
+assert_calls 1 "systemctl stop lector"
+assert_file "$HS/lector_active"
+
+t "--backup: fehlgeschlagene Übertragung hinterlässt kein Teilarchiv"
+seed_ct
+touch "$HS/pct_pull_fail"
+ec=$(run_installer --backup --backup-dir "$CUR_DIR/bk"); assert_exit 1 "$ec"
+if [[ -z $(ls -A "$CUR_DIR/bk") ]]; then pass "Host-Verzeichnis bleibt leer"; else fail "Teilarchiv verblieben"; fi
+assert_file "$HS/lector_active"
 
 t "--backup ohne CT → die()"
 reset_state

@@ -1,0 +1,96 @@
+diff --git a/src/app/globals.css b/src/app/globals.css
+index ada44d8..8cedb65 100644
+--- a/src/app/globals.css
++++ b/src/app/globals.css
+@@ -11,7 +11,7 @@
+  * tokens, never hardcode colours.
+  */
+ :root {
+-  --mobile-topbar-h: 2.5rem;
++  --mobile-topbar-h: 3rem;
+
+   /* shadcn semantic tokens — warm sand / sage (light) */
+   --background: #f3eee3; /* warm sand */
+diff --git a/src/app/layout.tsx b/src/app/layout.tsx
+index c403b5b..73cc9f6 100644
+--- a/src/app/layout.tsx
++++ b/src/app/layout.tsx
+@@ -1,4 +1,4 @@
+-import type { Metadata } from 'next';
++import type { Metadata, Viewport } from 'next';
+ import { Nunito, Literata } from 'next/font/google';
+ import Script from 'next/script';
+ import { Toaster } from 'sonner';
+@@ -44,6 +44,11 @@ export const metadata: Metadata = {
+   description: en.metadata.description,
+ };
+
++export const viewport: Viewport = {
++  viewportFit: 'cover',
++  themeColor: '#b45309',
++};
++
+ export default function RootLayout({
+   children,
+ }: Readonly<{
+@@ -95,7 +100,11 @@ export default function RootLayout({
+           <ChatWidget />
+           <ServiceWorker />
+           {/* Spacer for mobile bottom nav — invisible on sm+ */}
+-          <div data-mobile-nav-spacer className="h-16 sm:hidden print:hidden" aria-hidden="true" />
++          <div
++            data-mobile-nav-spacer
++            className="h-[calc(4rem+env(safe-area-inset-bottom))] sm:hidden print:hidden"
++            aria-hidden="true"
++          />
+           {/* Move Sonner's focus hotkey off its Alt+T default — Alt+T toggles the
+             translation on the Practice page. */}
+           <Toaster theme="system" duration={5000} hotkey={['altKey', 'KeyN']} />
+diff --git a/src/components/LanguageSelector/index.tsx b/src/components/LanguageSelector/index.tsx
+index cc36ccf..56867fb 100644
+--- a/src/components/LanguageSelector/index.tsx
++++ b/src/components/LanguageSelector/index.tsx
+@@ -121,7 +121,7 @@ export default function LanguageSelector({
+     collapsed:
+       'flex items-center justify-center rounded-lg p-2 text-lg transition-colors hover:bg-accent',
+     compact:
+-      'flex items-center gap-1.5 rounded-full bg-muted px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-muted',
++      'flex min-h-10 items-center gap-1.5 rounded-full bg-muted px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-muted',
+     full: 'flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-sm font-medium text-foreground transition-colors hover:bg-accent',
+   }[variant];
+
+diff --git a/src/components/NavHeader/components/AppName/index.tsx b/src/components/NavHeader/components/AppName/index.tsx
+index 8170d67..b8a2f16 100644
+--- a/src/components/NavHeader/components/AppName/index.tsx
++++ b/src/components/NavHeader/components/AppName/index.tsx
+@@ -6,7 +6,7 @@ import type { IAppNameProps } from './types';
+ export default function AppName({ hideName = false }: IAppNameProps) {
+   const t = useTranslations('common');
+   return (
+-    <Link href="/" className="flex items-center gap-2" title={t('appName')}>
++    <Link href="/" className="flex min-h-10 items-center gap-2 sm:min-h-0" title={t('appName')}>
+       <Image src="/logo.svg" alt={t('appName')} width={28} height={28} className="rounded" />
+       {!hideName && (
+         <span
+diff --git a/src/components/NavHeader/index.tsx b/src/components/NavHeader/index.tsx
+index 7ac48c8..a062b11 100644
+--- a/src/components/NavHeader/index.tsx
++++ b/src/components/NavHeader/index.tsx
+@@ -56,7 +56,7 @@ export default function NavHeader() {
+   return (
+     <>
+       {/* Mobile top bar — language selector, visible only on mobile */}
+-      <div className="flex h-[var(--mobile-topbar-h)] items-center justify-between border-b border-border bg-card/80 px-3 py-2 backdrop-blur-sm sm:hidden print:hidden">
++      <div className="flex min-h-[calc(var(--mobile-topbar-h)+env(safe-area-inset-top))] items-center justify-between border-b border-border bg-card/80 px-3 pt-[env(safe-area-inset-top)] backdrop-blur-sm sm:hidden print:hidden">
+         <AppName />
+         <div className="flex items-center gap-1">
+           <LanguageSelector compact />
+@@ -114,7 +114,7 @@ export default function NavHeader() {
+       {/* Mobile bottom nav — hidden on sm+ */}
+       <nav
+         data-mobile-bottom-nav
+-        className="fixed right-0 bottom-0 left-0 z-50 border-t border-border bg-card sm:hidden print:hidden"
++        className="fixed right-0 bottom-0 left-0 z-50 border-t border-border bg-card pb-[env(safe-area-inset-bottom)] sm:hidden print:hidden"
+       >
+         <div className="flex items-stretch">
+           {navLinks.map((link) => {
