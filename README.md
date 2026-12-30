@@ -248,15 +248,40 @@ Browser-Konsole und erzeugt `docs/preview.png` + `docs/preview-mobile.png`.
 
 ### Mobile UI
 
-Der [Lector-Quellcode-Patch](patches/lector-mobile-ui.patch) vergrößert den Lector-Link und die
-Sprachauswahl auf mindestens 40 × 40 px. Er berücksichtigt die iPhone-Sicherheitsabstände und setzt
-die PWA-Metadaten `viewport-fit` und `theme-color`. Der Patch basiert auf [Lector `760acbc`](https://github.com/heuwels/lector/tree/760acbc9029a0e5d9dec2c31b5b3aae2993a110f)
+Der [Lector-Quellcode-Patch](patches/lector-mobile-ui.patch) vergrößert den Lector-Link, die
+Sprachauswahl und die Onboarding-Auswahlfelder auf mindestens 40 × 40 px. Er berücksichtigt die
+iPhone-Sicherheitsabstände und setzt die PWA-Metadaten `viewport-fit` und `theme-color`. Der Patch
+basiert auf [Lector `v3.21.1`](https://github.com/heuwels/lector/tree/v3.21.1)
 und wird im Lector-Quellcheckout mit `git apply /pfad/zu/lector-mobile-ui.patch` angewendet.
 Die Änderungen sind nach einem Build aus diesem Quellcode verfügbar. Der One-Liner lädt das
 veröffentlichte Lector-Image. Für einen Build mit Patch kann der UI-Check mit `--strict-ui` auch bei
 den bekannten Upstream-Hinweisen fehlschlagen.
 
+Für den speichersparenden Betrieb lässt sich der Next.js-Standalone-Build zusammen mit
+`.next/static` über eine `docker-compose.override.yml` in das Image derselben Lector-Version
+einbinden. Der Test-CT hat den Build über `/app/.next` und `/app/server.js` eingebunden. Bei einem
+Versionswechsel müssen das Basis-Image und der dazu gebaute UI-Stand zusammen aktualisiert werden.
+
+GitHub Actions prüft Shell- und Python-Syntax sowie den Mock-Installer bei Pushes und Pull Requests
+im Job `installer-checks`. Proxmox-Live-Tests und Produktionsfreigaben erfolgen separat für den
+jeweils geprüften Commit.
+
 ### Live-Test auf ProxSmartHome
+
+**Wartungsbranch am 2026-12-30 auf Proxmox VE geprüft.** Der Installer aus Commit `3e067e1`
+wurde direkt von GitHub geladen und per SHA-256 geprüft. Der temporäre, unprivilegierte
+Test-CT lief mit 2 vCPU, 1536 MB RAM und 7 GiB.
+
+- Die Neuinstallation mit Lector 3.21.1 war erfolgreich. Nach dem CT-Reboot lief der
+  Dienst wieder und Web-UI und API antworteten.
+- `--update` und `--backup` liefen mit Exit 0 durch. `.env`, Anki-Token und
+  Compose-Override blieben beim Update bytegleich. Das Host-Archiv war lesbar,
+  hatte Modus 600 und enthielt die vor dem Update angelegte Testdatei. Beim ersten
+  Durchlauf war auch der SQLite-Integritätscheck der extrahierten Datenbank erfolgreich.
+- Der UI-Build aus Commit `4aaa618` bestand alle 64 Playwright-Prüfungen im strikten Modus.
+  Geprüft wurden 320–1920 px, Touch-Ziele, Manifest, Service Worker und der Offline-Reload
+  der App-Shell über einen SSH-Tunnel.
+- GitHub Actions führt zusätzlich die 244 Mock-Prüfungen des Installers aus.
 
 **Real auf Proxmox VE 9.1.1 getestet (2026-12-27, ProxSmartHome 10.120.1.11, Installer-Commit `8ad7395`):**
 
