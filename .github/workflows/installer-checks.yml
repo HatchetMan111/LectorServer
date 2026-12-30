@@ -22,4 +22,10 @@ jobs:
           shellcheck install/lector.sh deploy/refresh-api-url.sh harness/run.sh
           python3 -m py_compile harness/ui_check.py
       - name: Run mock installer tests
-        run: sudo bash harness/run.sh
+        run: |
+          sudo bash -e <<'HARNESS'
+          scratch=$(mktemp -d)
+          trap 'rm -rf -- "$scratch"' EXIT
+          cp -R deploy harness install "$scratch/"
+          bash "$scratch/harness/run.sh"
+          HARNESS
