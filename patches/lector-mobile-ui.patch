@@ -46,6 +46,37 @@ index c403b5b..73cc9f6 100644
            {/* Move Sonner's focus hotkey off its Alt+T default — Alt+T toggles the
              translation on the Practice page. */}
            <Toaster theme="system" duration={5000} hotkey={['altKey', 'KeyN']} />
+diff --git a/src/app/setup/page.tsx b/src/app/setup/page.tsx
+index 4a64476..4c7664e 100644
+--- a/src/app/setup/page.tsx
++++ b/src/app/setup/page.tsx
+@@ -229,7 +229,7 @@ export default function SetupPage() {
+                   type="button"
+                   aria-pressed={level === option.value}
+                   onClick={() => setLevel(option.value)}
+-                  className={`rounded-xl border px-3 py-2 text-sm font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none ${
++                  className={`min-h-10 rounded-xl border px-3 py-2 text-sm font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none ${
+                     level === option.value
+                       ? 'border-primary bg-[var(--primary-soft)] text-[var(--primary-text)]'
+                       : 'border-border bg-background text-foreground hover:bg-accent'
+@@ -254,7 +254,7 @@ export default function SetupPage() {
+                     type="button"
+                     aria-pressed={selected}
+                     onClick={() => toggleInterest(option.value)}
+-                    className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-sm font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none ${
++                    className={`inline-flex min-h-10 items-center gap-1.5 rounded-xl border px-3 py-2 text-sm font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none ${
+                       selected
+                         ? 'border-primary bg-[var(--primary-soft)] text-[var(--primary-text)]'
+                         : 'border-border bg-background text-foreground hover:bg-accent'
+@@ -279,7 +279,7 @@ export default function SetupPage() {
+                   type="button"
+                   aria-pressed={dailyMinutes === minutes}
+                   onClick={() => setDailyMinutes(minutes)}
+-                  className={`rounded-xl border px-4 py-2 text-sm font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none ${
++                  className={`min-h-10 rounded-xl border px-4 py-2 text-sm font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none ${
+                     dailyMinutes === minutes
+                       ? 'border-primary bg-[var(--primary-soft)] text-[var(--primary-text)]'
+                       : 'border-border bg-background text-foreground hover:bg-accent'
 diff --git a/src/components/LanguageSelector/index.tsx b/src/components/LanguageSelector/index.tsx
 index cc36ccf..56867fb 100644
 --- a/src/components/LanguageSelector/index.tsx
