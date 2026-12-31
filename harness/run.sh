@@ -386,7 +386,7 @@ done
 echo "curl $method $url" >> "$HS/calls.log" 2>/dev/null || true
 
 case "$url" in
-    https://raw.githubusercontent.com/HatchetMan111/LectorServer/*/install/lector.sh)
+    https://raw.githubusercontent.com/HatchetMan111/LectorServer/*/install/lector.sh\?*)
         [[ ! -f "$HS/installer_download_fail" ]] || exit 22
         cat "${MOCK_INSTALLER_SOURCE:?}"
         exit $? ;;

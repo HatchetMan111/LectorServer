@@ -25,7 +25,7 @@ bei einem fehlgeschlagenen Download ab. Nach dem Aufruf kannst du die Vorgaben m
 Voraussetzungen sind ein Proxmox-Host mit Bash, `curl`, Internetzugang und ausreichend Speicher.
 
 ```bash
-bash -c 'installer=$(curl -fsSL https://raw.githubusercontent.com/HatchetMan111/LectorServer/codex/lector-maintenance-ui/install/lector.sh) && [[ -n "$installer" ]] && LECTOR_INSTALLER_REF=codex/lector-maintenance-ui bash -c "$installer" -- "$@"' --
+bash -c 'installer=$(curl -fsSL "https://raw.githubusercontent.com/HatchetMan111/LectorServer/codex/lector-maintenance-ui/install/lector.sh?$(date +%s)") && [[ -n "$installer" ]] && LECTOR_INSTALLER_REF=codex/lector-maintenance-ui bash -c "$installer" -- "$@"' --
 ```
 
 Das Script:
@@ -72,7 +72,7 @@ kannst du dir in derselben Bash-Sitzung diese Funktion definieren:
 
 ```bash
 lector_installer() {
-  bash -c 'installer=$(curl -fsSL https://raw.githubusercontent.com/HatchetMan111/LectorServer/codex/lector-maintenance-ui/install/lector.sh) && [[ -n "$installer" ]] && LECTOR_INSTALLER_REF=codex/lector-maintenance-ui bash -c "$installer" -- "$@"' -- "$@"
+  bash -c 'installer=$(curl -fsSL "https://raw.githubusercontent.com/HatchetMan111/LectorServer/codex/lector-maintenance-ui/install/lector.sh?$(date +%s)") && [[ -n "$installer" ]] && LECTOR_INSTALLER_REF=codex/lector-maintenance-ui bash -c "$installer" -- "$@"' -- "$@"
 }
 
 # Neuinstallation ohne Rückfragen

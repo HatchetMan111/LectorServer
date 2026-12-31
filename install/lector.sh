@@ -36,7 +36,7 @@ if ! [[ "$INSTALLER_REF" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] || [[ "$INSTALLER_R
     exit 1
 fi
 RAW_URL="https://raw.githubusercontent.com/HatchetMan111/LectorServer/${INSTALLER_REF}/install/lector.sh"
-ONE_LINER="bash -c 'installer=\$(curl -fsSL ${RAW_URL}) && [[ -n \"\$installer\" ]] && LECTOR_INSTALLER_REF=${INSTALLER_REF} bash -c \"\$installer\" -- \"\$@\"' --"
+ONE_LINER="bash -c 'installer=\$(curl -fsSL \"${RAW_URL}?\$(date +%s)\") && [[ -n \"\$installer\" ]] && LECTOR_INSTALLER_REF=${INSTALLER_REF} bash -c \"\$installer\" -- \"\$@\"' --"
 
 CT_ID="${CTID:-}"
 CT_STORAGE="${STORAGE:-}"
