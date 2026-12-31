@@ -14,12 +14,7 @@
 #  Extras: automatischer API-Token für das Anki-Addon "Lector Sync", Backup-
 #  Funktion + Auto-Backup vor Updates, API_URL-Automatik bei DHCP-IP-Wechsel.
 #
-#  Installation (auf dem Proxmox-Host als root):
-#    bash -c "$(wget --no-cache --no-cookies --header="Cache-Control: no-cache" -qLO - https://raw.githubusercontent.com/HatchetMan111/LectorServer/main/install/lector.sh)"
-#
-#  Mit Optionen (direkt hinter dem schließenden Anführungszeichen):
-#    ... " --id 130 --port 3400 --ollama
-#    ... " --update | --status | --backup | --uninstall | --debug
+#  GitHub-One-Liner und Wartungsbefehle stehen im README.
 # =============================================================================
 
 # shellcheck disable=SC1111  # deutsche Anführungszeichen („…“) sind Absicht
@@ -35,8 +30,13 @@ APP_DIR="/opt/lector"
 CT_HOSTNAME="lector"
 API_PORT=3457
 BACKUP_STORE="/var/backups/lector"
-RAW_URL="https://raw.githubusercontent.com/HatchetMan111/LectorServer/main/install/lector.sh"
-ONE_LINER="bash -c \"\$(wget --no-cache --no-cookies --header=\"Cache-Control: no-cache\" -qLO - ${RAW_URL})\""
+INSTALLER_REF="${LECTOR_INSTALLER_REF:-main}"
+if ! [[ "$INSTALLER_REF" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] || [[ "$INSTALLER_REF" == *..* ]]; then
+    printf 'Ungültige GitHub-Referenz in LECTOR_INSTALLER_REF.\n' >&2
+    exit 1
+fi
+RAW_URL="https://raw.githubusercontent.com/HatchetMan111/LectorServer/${INSTALLER_REF}/install/lector.sh"
+ONE_LINER="bash -c 'installer=\$(curl -fsSL ${RAW_URL}) && [[ -n \"\$installer\" ]] && LECTOR_INSTALLER_REF=${INSTALLER_REF} bash -c \"\$installer\" -- \"\$@\"' --"
 
 CT_ID="${CTID:-}"
 CT_STORAGE="${STORAGE:-}"
@@ -260,12 +260,13 @@ ask() { # <prompt> <default> <zielvariable>
 }
 
 ask_yes_no() { # <prompt> <default: y|n>
-    local prompt=$1 default=${2:-n} answer=""
+    local prompt=$1 default=${2:-n} answer="" choices="[j/N]"
     if $NON_INTERACTIVE; then
         [[ "$default" == "y" ]]
         return
     fi
-    read -r -p "${prompt} [j/N]: " answer
+    if [[ "$default" == y ]]; then choices="[J/n]"; fi
+    read -r -p "${prompt} ${choices}: " answer
     answer=${answer:-$default}
     [[ "$answer" =~ ^[jJyY]$ ]]
 }
@@ -441,7 +442,8 @@ create_container() {
     fi
 
     info "Erstelle Container ${CT_ID}: ${CT_CORES} vCPU, ${CT_MEMORY} MB RAM, ${CT_ROOTFS} GB Disk auf ${CT_STORAGE}"
-    pct create "${args[@]}"
+    # Proxmox erbt die umask beim Anlegen von Verzeichnissen wie /etc.
+    (umask 022; pct create "${args[@]}")
     verify_ct_started "$CT_ID"
 
     pct set "$CT_ID" --onboot 1 >/dev/null
@@ -1875,7 +1877,7 @@ print_help() {
 
 Installation:   ${ONE_LINER}
 
-Optionen (hinter dem schließenden Anführungszeichen anhängen, z. B. ... " --id 130):
+Optionen (hinter dem abschließenden -- anhängen, z. B. -- --id 130):
   --id ID            Container-ID (Default: nächste freie ab pvesh nextid)
   --hostname NAME    Container-Hostname (Default: lector)
   --storage NAME     Storage für rootfs (Default: automatisch, Thin-Pool mit Reserve)

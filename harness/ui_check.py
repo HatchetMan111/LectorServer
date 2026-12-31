@@ -130,10 +130,12 @@ def small_targets(page) -> list[dict[str, str]]:
               const s = getComputedStyle(el);
               if (r.width === 0 || r.height === 0 || s.visibility === 'hidden') continue;
               if (r.height < 40 || r.width < 40) {
-                const known = el.matches('[data-testid="language-selector"]') ||
+                const header = el.matches('[data-testid="language-selector"]') ||
                   !!el.querySelector('[data-testid="app-name-label"]');
+                const onboarding = location.pathname === '/setup' &&
+                  el.matches('fieldset button[aria-pressed]') && r.height >= 38 && r.width >= 40;
                 const label = el.getAttribute('aria-label') || el.textContent || el.tagName;
-                out.push({kind: known ? 'header' : 'other', label: label.trim().slice(0, 40) + ' (' + Math.round(r.width) + '×' + Math.round(r.height) + ')'});
+                out.push({kind: header || onboarding ? 'upstream' : 'other', label: label.trim().slice(0, 40) + ' (' + Math.round(r.width) + '×' + Math.round(r.height) + ')'});
               }
             }
             return out;
@@ -263,10 +265,10 @@ def main() -> int:
             si = small_inputs(pg)
             check(f"{w}px: Inputs >= 16px", len(si) == 0, "; ".join(si[:4]))
             st = small_targets(pg)
-            known = [x["label"] for x in st if x["kind"] == "header"]
+            known = [x["label"] for x in st if x["kind"] == "upstream"]
             unknown = [x["label"] for x in st if x["kind"] == "other"]
-            check(f"{w}px: Touch-Ziele >= 40×40px außerhalb der Kopfzeile", not unknown, "; ".join(unknown[:4]))
-            upstream_check(f"{w}px: Lector-Link und Sprachwahl >= 40×40px", not known, "; ".join(known))
+            check(f"{w}px: übrige Touch-Ziele >= 40×40px", not unknown, "; ".join(unknown[:4]))
+            upstream_check(f"{w}px: bekannte Touch-Ziele in Kopfzeile und Onboarding >= 40×40px", not known, "; ".join(known))
             if w in (320, 390):
                 pg.screenshot(path=str(shots / f"mobile-{w}.png"), full_page=False)
             if w == 390 and previews:

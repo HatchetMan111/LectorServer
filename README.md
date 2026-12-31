@@ -19,8 +19,13 @@ Die Oberfläche ist eine Web-App mit **PWA** („Zum Home-Bildschirm hinzufügen
 
 ## 🚀 Installation (Einzeiler auf dem Proxmox-Host als root)
 
+Der Einzeiler lädt den Installer vom Wartungsbranch `codex/lector-maintenance-ui` und bricht
+bei einem fehlgeschlagenen Download ab. Nach dem Aufruf kannst du die Vorgaben mit Enter
+übernehmen. Warte auf die Zusammenfassung und öffne dann die dort ausgegebene Web-URL.
+Voraussetzungen sind ein Proxmox-Host mit Bash, `curl`, Internetzugang und ausreichend Speicher.
+
 ```bash
-bash -c "$(wget --no-cache --no-cookies --header="Cache-Control: no-cache" -qLO - https://raw.githubusercontent.com/HatchetMan111/LectorServer/main/install/lector.sh)"
+bash -c 'installer=$(curl -fsSL https://raw.githubusercontent.com/HatchetMan111/LectorServer/codex/lector-maintenance-ui/install/lector.sh) && [[ -n "$installer" ]] && LECTOR_INSTALLER_REF=codex/lector-maintenance-ui bash -c "$installer" -- "$@"' --
 ```
 
 Das Script:
@@ -60,20 +65,27 @@ Italienisch + Englisch deutlich weniger). Ollama + Modell brauchen zusätzlich c
 Bei `--ollama` werden die RAM-/Disk-Defaults automatisch angehoben, sofern nicht explizit
 `--memory`/`--rootfs` gesetzt wurde.
 
-### Optionen (hinter dem schließenden Anführungszeichen anhängen)
+### Installation und Wartung mit Optionen
+
+Hänge Optionen an den Einzeiler hinter dem abschließenden `--` an. Für mehrere Befehle
+kannst du dir in derselben Bash-Sitzung diese Funktion definieren:
 
 ```bash
-# Update / Status / Backup / Entfernen (CT wird automatisch über Hostname gefunden)
-bash -c "$(wget --no-cache --no-cookies --header="Cache-Control: no-cache" -qLO - https://raw.githubusercontent.com/HatchetMan111/LectorServer/main/install/lector.sh)" -- --update
-bash -c "$(wget --no-cache --no-cookies --header="Cache-Control: no-cache" -qLO - https://raw.githubusercontent.com/HatchetMan111/LectorServer/main/install/lector.sh)" -- --status
-bash -c "$(wget --no-cache --no-cookies --header="Cache-Control: no-cache" -qLO - https://raw.githubusercontent.com/HatchetMan111/LectorServer/main/install/lector.sh)" -- --backup
-bash -c "$(wget --no-cache --no-cookies --header="Cache-Control: no-cache" -qLO - https://raw.githubusercontent.com/HatchetMan111/LectorServer/main/install/lector.sh)" -- --uninstall --yes
+lector_installer() {
+  bash -c 'installer=$(curl -fsSL https://raw.githubusercontent.com/HatchetMan111/LectorServer/codex/lector-maintenance-ui/install/lector.sh) && [[ -n "$installer" ]] && LECTOR_INSTALLER_REF=codex/lector-maintenance-ui bash -c "$installer" -- "$@"' -- "$@"
+}
 
-# Lokale KI (kostenlos) aktivieren, anderes Modell, Sprachen vorladen
-... " --ollama
-... " --ollama --ollama-model llama3.1:8b
-... " --langs de,it,en
+# Neuinstallation ohne Rückfragen
+lector_installer --non-interactive
+
+# Wartung eines vorhandenen Lector-CT
+lector_installer --status
+lector_installer --backup --backup-dir /root/lector-backups
+lector_installer --update
 ```
+
+Zum Entfernen nutze `lector_installer --uninstall`. Der Installer fragt vor dem Löschen
+des Containers samt Daten nach einer Bestätigung.
 
 | Option | Bedeutung |
 |---|---|
@@ -105,8 +117,8 @@ bash -c "$(wget --no-cache --no-cookies --header="Cache-Control: no-cache" -qLO 
 
 Nicht-interaktiv per Umgebungsvariablen: `CTID CPU RAM DISK SWAP STATIC_IP GATEWAY STORAGE
 TEMPLATE_STORAGE CT_PASSWORD PORT VERSION LANGS OLLAMA OLLAMA_MODEL BACKUP_DIR UNPRIV BRIDGE`.
-Der Installer ist **idempotent**: erneuter Lauf auf einem Lector-Container macht ein Update
-(Code/Image + Compose neu, **`.env`, Daten und Wörterbuch-Volume bleiben erhalten**).
+Bei einem bereits vorhandenen Lector-CT verweist der Installationsaufruf auf `--update`.
+Dieses aktualisiert Image und Compose-Konfiguration und erhält `.env`, Daten und Wörterbücher.
 
 ## 🧩 Ideen aus den anderen Sprachlern-Apps (direkt eingebaut)
 
@@ -143,8 +155,8 @@ Für **Deutsch als Glossensprache** (= Sprache der Bedeutungen/Übersetzungen) g
 On-Device-Wörterbuch-Paket – dafür braucht Lector ein LLM. Kostenlos geht das mit **`--ollama`**:
 
 ```bash
-... " --ollama                       # Standardmodell llama3.2:3b (CPU-freundlich)
-... " --ollama --ollama-model llama3.1:8b   # bessere Qualität, braucht ~6 GB RAM/VRAM
+lector_installer --ollama
+lector_installer --ollama --ollama-model llama3.1:8b
 ```
 
 - In der UI unter **Settings → Languages**: *Meanings in* auf **Deutsch** stellen und als Lernsprache
@@ -165,8 +177,8 @@ vollständiges CT-Backup mit `.env`, Token-Datei und Wörterbuch-Volume verwende
 
 ```bash
 # Backup in das aktuelle Verzeichnis oder in ein eigenes Zielverzeichnis
-... " --backup
-... " --backup --backup-dir /root/lector-backups
+lector_installer --backup
+lector_installer --backup --backup-dir /root/lector-backups
 
 # Restore im Container mit Standard-Datenpfad
 pct exec <CTID> -- systemctl stop lector
@@ -254,8 +266,9 @@ iPhone-Sicherheitsabstände und setzt die PWA-Metadaten `viewport-fit` und `them
 basiert auf [Lector `v3.21.1`](https://github.com/heuwels/lector/tree/v3.21.1)
 und wird im Lector-Quellcheckout mit `git apply /pfad/zu/lector-mobile-ui.patch` angewendet.
 Die Änderungen sind nach einem Build aus diesem Quellcode verfügbar. Der One-Liner lädt das
-veröffentlichte Lector-Image. Für einen Build mit Patch kann der UI-Check mit `--strict-ui` auch bei
-den bekannten Upstream-Hinweisen fehlschlagen.
+veröffentlichte Lector-Image. Beim Standard-Image meldet der UI-Check bekannte kleinere Touch-Ziele
+in Kopfzeile und Onboarding sowie fehlende PWA-Metadaten als Hinweise. `--strict-ui` wertet
+diese Hinweise als Fehler und eignet sich für einen Build mit dem Patch.
 
 Für den speichersparenden Betrieb lässt sich der Next.js-Standalone-Build zusammen mit
 `.next/static` über eine `docker-compose.override.yml` in das Image derselben Lector-Version

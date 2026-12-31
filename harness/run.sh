@@ -13,6 +13,8 @@ set -u
 SCRIPT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 SCRIPT="$SCRIPT_DIR/install/lector.sh"
 [[ -f "$SCRIPT" ]] || { echo "✘ Installer nicht gefunden: $SCRIPT"; exit 1; }
+README_ONE_LINER=$(awk '/^bash -c .*curl -fsSL/ {print; exit}' "$SCRIPT_DIR/README.md")
+[[ -n "$README_ONE_LINER" ]] || { echo "✘ Installer-Einzeiler fehlt im README"; exit 1; }
 
 MK=$(mktemp -d /tmp/lector-harness.XXXXXX)
 KEEP="${HARNESS_KEEP:-0}"
@@ -158,7 +160,7 @@ case "$cmd" in
         if [[ ! -f "$HS/templates/$tmpl_base" ]]; then
             echo "mock: Template $tmpl nicht vorhanden" >&2; exit 2
         fi
-        { echo "TEMPLATE=$tmpl"; echo "ARGS=$*"; } > "$HS/ct_${id}.create"
+        { echo "TEMPLATE=$tmpl"; echo "ARGS=$*"; echo "UMASK=$(umask)"; } > "$HS/ct_${id}.create"
         hostname="ct-$id"; prev=""
         for a in "$@"; do
             if [[ "$prev" == "--hostname" ]]; then hostname="$a"; fi
@@ -384,6 +386,10 @@ done
 echo "curl $method $url" >> "$HS/calls.log" 2>/dev/null || true
 
 case "$url" in
+    https://raw.githubusercontent.com/HatchetMan111/LectorServer/*/install/lector.sh)
+        [[ ! -f "$HS/installer_download_fail" ]] || exit 22
+        cat "${MOCK_INSTALLER_SOURCE:?}"
+        exit $? ;;
     https://api.github.com/repos/heuwels/lector/releases/latest)
         if [[ -f "$HS/gh_api_fail" ]]; then exit 22; fi
         tag=$(/bin/cat "$HS/latest_tag" 2>/dev/null || echo "v3.21.1")
@@ -602,6 +608,13 @@ run_bash_c() {
         bash -c "$(cat "$SCRIPT")" "$@" > "$CUR_DIR/out.log" 2>&1 )
     echo $?
 }
+run_readme_installer() {
+    ( umask 077
+      unshare -rm env -i PATH="$HOSTBIN:/usr/sbin:/usr/bin:/sbin:/bin" \
+        HARNESS_STATE="$HS" MOCK_INSTALLER_SOURCE="$SCRIPT" HOME=/root TERM=dumb LANG=C.UTF-8 \
+        bash -c "$README_ONE_LINER \"\$@\"" -- "$@" > "$CUR_DIR/out.log" 2>&1 )
+    echo $?
+}
 seed_ct() {
     reset_state
     echo "200 running lector" > "$HS/ct_list"
@@ -657,6 +670,18 @@ assert_out "Lector – Proxmox-Installer"
 assert_out "--update"
 assert_out "--ollama"
 assert_out "--backup"
+
+t "README-Einzeiler in Shell mit umask 077"
+reset_state
+ec=$(run_readme_installer --non-interactive --id 190); assert_exit 0 "$ec"
+assert_fcontains "$HS/ct_190.create" "UMASK=0022"
+assert_out "$README_ONE_LINER"
+
+t "README-Einzeiler mit HTTP-Fehler endet vor dem Installer"
+reset_state
+touch "$HS/installer_download_fail"
+ec=$(run_readme_installer --non-interactive --id 190); assert_exit 22 "$ec"
+assert_no_out "Installiere Lector"
 
 t "unbekannte Option"
 ec=$(run_installer --schnulli); assert_exit 1 "$ec"

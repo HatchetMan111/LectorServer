@@ -26,6 +26,6 @@ jobs:
           sudo bash -e <<'HARNESS'
           scratch=$(mktemp -d)
           trap 'rm -rf -- "$scratch"' EXIT
-          cp -R deploy harness install "$scratch/"
+          cp -R README.md deploy harness install "$scratch/"
           bash "$scratch/harness/run.sh"
           HARNESS
