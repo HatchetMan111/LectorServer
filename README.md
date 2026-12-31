@@ -60,10 +60,11 @@ Am Ende werden Web-URL, API-URL, Anki-Token, Version und Ressourcen ausgegeben.
 | Standard (ohne KI) | 2 | 2048 MB | 12 GB |
 | Mit `--ollama` (lokale KI, Modell `llama3.2:3b`) | 2 | 6144 MB | 20 GB |
 
-Das Image ist ca. 1,8 GB groß; Wörterbücher kommen pro Sprache dazu (alle zusammen ca. 2,6 GB,
-Italienisch + Englisch deutlich weniger). Ollama + Modell brauchen zusätzlich ca. 5–10 GB Disk.
-Bei `--ollama` werden die RAM-/Disk-Defaults automatisch angehoben, sofern nicht explizit
-`--memory`/`--rootfs` gesetzt wurde.
+Die Standardinstallation wurde auch mit `--rootfs 7` live geprüft. Die 12 GB aus der
+Standardvorgabe lassen mehr Platz für Bücher, Wörterbücher und vorübergehend benötigte
+Image-Layer beim Update. Lege für Ollama und sein Modell rund 5–10 GB zusätzlich ein. Bei
+`--ollama` hebt der Installer die Ressourcen automatisch an, sofern du `--memory` oder
+`--rootfs` nicht selbst gesetzt hast.
 
 ### Installation und Wartung mit Optionen
 
@@ -280,6 +281,21 @@ im Job `installer-checks`. Proxmox-Live-Tests und Produktionsfreigaben erfolgen 
 jeweils geprüften Commit.
 
 ### Live-Test auf ProxSmartHome
+
+**Veröffentlichter README-Einzeiler am 2026-12-31 auf Proxmox VE geprüft.**
+Der Installer aus [Commit `619896f`](https://github.com/HatchetMan111/LectorServer/commit/619896ff5d99e60af76ae9df6b906bab0cfddf09)
+wurde von GitHub geladen und vor dem Test per SHA-256 abgeglichen.
+
+- Interaktive Neuinstallation mit Enter-Vorgaben, restriktiver Shell-`umask 077` und dem
+  offiziellen Image `latest`. Für den separaten Test-CT wurden Name, ID und `--rootfs 7`
+  gesetzt. Der Paketdienst konnte DNS auflösen und die Installation endete mit Exit 0.
+- `--status`, Reboot, `--update`, `--backup` und die bestätigte Deinstallation waren
+  erfolgreich. Beim Update blieben `.env` und Anki-Token bytegleich. Das entpackte Backup
+  enthielt die Testdatei, und die SQLite-Datenbank bestand den Integritätscheck.
+- Playwright prüfte die UI von 320 bis 1920 px sowie Manifest, Service Worker und den
+  Offline-Reload über einen lokalen Tunnel. Ergebnis beim Standard-Image sind 56 bestandene
+  Checks, 0 Fehler und 8 bekannte Upstream-Hinweise.
+- GitHub Actions prüfte den Stand mit 249 Mock-Checks.
 
 **Wartungsbranch am 2026-12-30 auf Proxmox VE geprüft.** Der Installer aus Commit `3e067e1`
 wurde direkt von GitHub geladen und per SHA-256 geprüft. Der temporäre, unprivilegierte
